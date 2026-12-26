@@ -21,3 +21,29 @@ tmp="$state_dir/reload-all.trigger.$$.tmp"
 printf '%s-%s\n' "$(date +%s)" "$$" > "$tmp"
 mv -f "$tmp" "$state_dir/reload-all.trigger"
 ```
+
+## Restart
+
+`/reload` keeps the running pi process, so it misses pi updates and code that extensions hold in memory. These commands quit pi and reopen the same session in the same terminal:
+
+- `/restart` restarts this session. It refuses while background agents are running; `/restart force` stops them.
+- `/restart-all` does the same for every session on this machine. Sessions that are busy, have background agents, or have unsent text in the prompt restart after a later turn ends.
+
+The model and conversation are kept. Command-line flags and unsent text are not.
+
+An extension can't relaunch pi after it exits, so start pi through this zsh function. Without it, both commands leave the session running and say why.
+
+```zsh
+pi() {
+  local -a args=("$@")
+  local marker="${XDG_STATE_HOME:-$HOME/.local/state}/pi/restart.$$.$RANDOM" target rc
+  while true; do
+    PI_RESTART_FILE=$marker PI_RESTART_SHELL_PID=$$ command pi "${args[@]}"
+    rc=$?
+    [[ -f $marker ]] || return $rc
+    target=$(<$marker)
+    command rm -f -- "$marker"
+    args=(); [[ -z $target ]] || args=(--session "$target")
+  done
+}
+```

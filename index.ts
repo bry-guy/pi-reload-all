@@ -27,7 +27,7 @@ export function readTriggerToken(triggerFile: string): string | undefined {
 export function writeTrigger(stateDir: string, triggerFile: string): void {
 	fs.mkdirSync(stateDir, { recursive: true });
 	const nonce = `${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}\n`;
-	const tmpFile = path.join(stateDir, `${TRIGGER_BASENAME}.${process.pid}.${Date.now()}.tmp`);
+	const tmpFile = `${triggerFile}.${process.pid}.${Date.now()}.tmp`;
 	fs.writeFileSync(tmpFile, nonce, "utf8");
 	fs.renameSync(tmpFile, triggerFile);
 }
