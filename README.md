@@ -29,21 +29,21 @@ mv -f "$tmp" "$state_dir/reload-all.trigger"
 - `/restart` restarts this session. It refuses while background agents are running; `/restart force` stops them.
 - `/restart-all` does the same for every session on this machine. Sessions that are busy, have background agents, or have unsent text in the prompt restart after a later turn ends.
 
-The model and conversation are kept. Command-line flags and unsent text are not.
+The conversation, its current model, and startup flags such as `--no-extensions` or `--tools` are kept. A prompt given on the command line is not sent again, and unsent text is lost. A `--no-session` conversation is never restarted.
 
 An extension can't relaunch pi after it exits, so start pi through this zsh function. Without it, both commands leave the session running and say why.
 
 ```zsh
 pi() {
   local -a args=("$@")
-  local marker="${XDG_STATE_HOME:-$HOME/.local/state}/pi/restart.$$.$RANDOM" target rc
+  local marker="${XDG_STATE_HOME:-$HOME/.local/state}/pi/restart.$$.$RANDOM" arg rc
   while true; do
-    PI_RESTART_FILE=$marker PI_RESTART_SHELL_PID=$$ command pi "${args[@]}"
+    PI_RESTART_ARGS_FILE=$marker PI_RESTART_SHELL_PID=$$ command pi "${args[@]}"
     rc=$?
     [[ -f $marker ]] || return $rc
-    target=$(<$marker)
+    args=()
+    while IFS= read -rd '' arg; do args+=("$arg"); done < "$marker"
     command rm -f -- "$marker"
-    args=(); [[ -z $target ]] || args=(--session "$target")
   done
 }
 ```

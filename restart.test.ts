@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 import { getTriggerPaths, writeTrigger } from "./index.ts";
-import restart, { relaunchFile, RESTART_TRIGGER_BASENAME } from "./restart.ts";
+import restart, { relaunchArgs, relaunchFile, RESTART_TRIGGER_BASENAME } from "./restart.ts";
 
 const SERVICE = Symbol.for("@gotgenes/pi-subagents:service");
 let dir: string;
@@ -17,7 +17,7 @@ beforeEach(() => {
 	marker = path.join(dir, "marker");
 	savedEnv = { ...process.env };
 	process.env.XDG_STATE_HOME = dir;
-	process.env.PI_RESTART_FILE = marker;
+	process.env.PI_RESTART_ARGS_FILE = marker;
 	process.env.PI_RESTART_SHELL_PID = String(process.ppid);
 	sessions = [];
 });
@@ -32,13 +32,13 @@ afterEach(() => {
 function session(file: string | undefined = undefined) {
 	const commands = new Map<string, (args: string, ctx: any) => Promise<void>>();
 	const handlers = new Map<string, (event: any, ctx: any) => void>();
-	const state = { idle: true, draft: "", shutdowns: 0, notices: [] as string[] };
+	const state = { idle: true, draft: "", shutdowns: 0, notices: [] as string[], entries: [] as any[] };
 	const ctx = {
 		hasUI: true,
 		isIdle: () => state.idle,
 		hasPendingMessages: () => false,
 		ui: { notify: (m: string) => state.notices.push(m), getEditorText: () => state.draft },
-		sessionManager: { getSessionFile: () => file },
+		sessionManager: { getSessionFile: () => file, getEntries: () => state.entries },
 		shutdown: () => { state.shutdowns += 1; },
 	};
 	restart({
@@ -66,7 +66,7 @@ async function until(check: () => boolean) {
 }
 
 test("relaunchFile needs the shell function to be the direct parent", () => {
-	const env = { PI_RESTART_FILE: "/m", PI_RESTART_SHELL_PID: "7" };
+	const env = { PI_RESTART_ARGS_FILE: "/m", PI_RESTART_SHELL_PID: "7" };
 	assert.equal(relaunchFile(env, 7), "/m");
 	assert.equal(relaunchFile(env, 8), undefined);
 	assert.equal(relaunchFile({}, 7), undefined);
@@ -81,7 +81,8 @@ test("/restart leaves the session file for the shell only when pi quits", async 
 	s.emit("session_shutdown", { reason: "new" });
 	assert.equal(fs.existsSync(marker), false);
 	s.emit("session_shutdown", { reason: "quit" });
-	assert.equal(fs.readFileSync(marker, "utf8"), file);
+	assert.ok(fs.readFileSync(marker, "utf8").endsWith(`--session\0${file}\0`));
+	assert.equal(fs.statSync(marker).mode & 0o777, 0o600);
 });
 
 test("a session with no file yet reopens empty, and a plain quit leaves no marker", async () => {
@@ -91,11 +92,11 @@ test("a session with no file yet reopens empty, and a plain quit leaves no marke
 	const unsaved = session(path.join(dir, "missing.jsonl"));
 	await unsaved.run("restart");
 	unsaved.emit("session_shutdown", { reason: "quit" });
-	assert.equal(fs.readFileSync(marker, "utf8"), "");
+	assert.doesNotMatch(fs.readFileSync(marker, "utf8"), /--session/);
 });
 
 test("without the shell function, nothing quits", async () => {
-	delete process.env.PI_RESTART_FILE;
+	delete process.env.PI_RESTART_ARGS_FILE;
 	const s = session();
 	const other = session();
 	await s.run("restart");
@@ -139,5 +140,27 @@ test("a session that starts after a trigger does not restart again", async () =>
 	trigger();
 	const s = session();
 	await new Promise((r) => setTimeout(r, 1300));
+	assert.equal(s.state.shutdowns, 0);
+});
+
+test("relaunchArgs keeps startup flags and drops prompts and the old session choice", () => {
+	const flags = ["--no-extensions", "-e", "./a.ts", "-t", "read,grep", "--append-system-prompt", "-be brief\nplease", "--mcp-config", "m.json", "--no-lens"];
+	assert.deepEqual(relaunchArgs([...flags, "@notes.md", "--verbose", "do the thing"], "/s"), [...flags, "--verbose", "--session", "/s"]);
+	assert.deepEqual(relaunchArgs(["-c", "--fork", "abc", "--session", "/old", "-ne", "--", "--not-a-flag"], "/s"), ["-ne", "--session", "/s"]);
+	assert.deepEqual(relaunchArgs(["--session", "/s", "-ne"], "/s"), ["-ne", "--session", "/s"]);
+});
+
+test("relaunchArgs keeps the startup model and name only when no saved session has its own", () => {
+	const args = ["--name", "x", "--provider", "p", "--model", "m", "--thinking", "high"];
+	assert.deepEqual(relaunchArgs(args, "/s"), ["--session", "/s"]);
+	assert.deepEqual(relaunchArgs(args), args);
+});
+
+test("a --no-session conversation is never restarted", async () => {
+	const s = session();
+	s.state.entries.push({ type: "message" });
+	await s.run("restart", "force");
+	trigger();
+	await until(() => s.state.notices.length === 2);
 	assert.equal(s.state.shutdowns, 0);
 });

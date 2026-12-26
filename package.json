@@ -1,6 +1,6 @@
 {
   "name": "pi-reload-all",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Pi extension: reload or restart one or all live Pi sessions.",
   "keywords": ["pi-package", "pi-extension", "reload"],
   "license": "MIT",

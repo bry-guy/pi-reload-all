@@ -9,11 +9,50 @@ const SUBAGENTS_SERVICE = Symbol.for("@gotgenes/pi-subagents:service");
 /** The marker path, when the `pi` shell function that relaunches pi is this process's parent.
  *  The pid check matters because child processes of a pi session inherit both variables. */
 export function relaunchFile(env: NodeJS.ProcessEnv = process.env, ppid: number = process.ppid): string | undefined {
-	return env.PI_RESTART_FILE && env.PI_RESTART_SHELL_PID === String(ppid) ? env.PI_RESTART_FILE : undefined;
+	return env.PI_RESTART_ARGS_FILE && env.PI_RESTART_SHELL_PID === String(ppid) ? env.PI_RESTART_ARGS_FILE : undefined;
+}
+
+const VALUE_FLAGS = new Set([
+	"--mode", "--provider", "--model", "--api-key", "--system-prompt", "--append-system-prompt", "--name", "-n",
+	"--session", "--session-id", "--fork", "--session-dir", "--models", "--tools", "-t", "--exclude-tools", "-xt",
+	"--thinking", "--export", "--extension", "-e", "--skill", "--prompt-template", "--theme", "--use-theme", "--tui-mode",
+]);
+const BOOLEAN_FLAGS = new Set([
+	"--continue", "--resume", "--no-session", "--no-tools", "--no-builtin-tools", "--no-extensions", "--no-mcp", "--no-skills",
+	"--no-prompt-templates", "--no-themes", "--no-context-files", "--verbose", "--approve", "--no-approve", "--offline",
+]);
+const PICKS_SESSION = new Set(["--continue", "-c", "--resume", "-r", "--session", "--session-id", "--fork"]);
+/** The saved session holds the current value of these, which may have changed since startup. */
+const SAVED_IN_SESSION = new Set(["--provider", "--model", "--thinking", "--name", "-n"]);
+
+/** Startup arguments for reopening `sessionFile` (or an empty session). Prompts are dropped so they aren't sent again.
+ *  Splits flags from prompts the way pi's parseArgs does, including flags that extensions register. */
+export function relaunchArgs(argv: string[], sessionFile?: string): string[] {
+	const kept: string[] = [];
+	for (let i = 0; i < argv.length; i++) {
+		const arg = argv[i];
+		if (arg === "--") break;
+		if (!arg.startsWith("-")) continue;
+		const next = argv[i + 1];
+		const plainNext = next !== undefined && !next.startsWith("-") && !next.startsWith("@");
+		const isExtensionFlag = arg.startsWith("--") && !arg.includes("=") && !BOOLEAN_FLAGS.has(arg);
+		const takesValue = next !== undefined && (VALUE_FLAGS.has(arg) || (isExtensionFlag && plainNext));
+		if (takesValue) i++;
+		if (PICKS_SESSION.has(arg) || (sessionFile && SAVED_IN_SESSION.has(arg))) continue;
+		kept.push(arg, ...(takesValue ? [next] : []));
+	}
+	return sessionFile ? [...kept, "--session", sessionFile] : kept;
 }
 
 const NOT_RELAUNCHABLE =
 	"Can't restart: this pi wasn't started by the pi() shell function that reopens it. Run `source ~/.zshrc` in this terminal, then quit and resume once.";
+
+const UNSAVED = "Not restarting this session: it was started with --no-session, so its conversation would be lost.";
+
+/** True for a --no-session conversation, which has nothing on disk to reopen. */
+function wouldLoseConversation(ctx: ExtensionContext): boolean {
+	return !ctx.sessionManager.getSessionFile() && ctx.sessionManager.getEntries().some((entry) => entry.type === "message");
+}
 
 function agentsRunning(): boolean {
 	const service = (globalThis as Record<symbol, unknown>)[SUBAGENTS_SERVICE] as { hasRunning?: () => boolean } | undefined;
@@ -63,12 +102,14 @@ export default function (pi: ExtensionAPI) {
 		if (!token || token === lastSeenToken) return;
 		lastSeenToken = token;
 		if (!relaunchFile()) return activeCtx.ui.notify(NOT_RELAUNCHABLE, "warning");
+		if (wouldLoseConversation(activeCtx)) return activeCtx.ui.notify(UNSAVED, "warning");
 		restartWhenFree(activeCtx);
 	}
 
 	/** Restart the session the command ran in. */
 	function restartSelf(args: string, ctx: ExtensionContext, command: string): void {
 		if (!relaunchFile()) return ctx.ui.notify(NOT_RELAUNCHABLE, "error");
+		if (wouldLoseConversation(ctx)) return ctx.ui.notify(UNSAVED, "error");
 		if (agentsRunning() && args.trim() !== "force") {
 			return ctx.ui.notify(`Not restarting this session: background agents are running and would be stopped. Use /${command} force to restart anyway.`, "warning");
 		}
@@ -113,6 +154,8 @@ export default function (pi: ExtensionAPI) {
 		if (!restarting || event.reason !== "quit" || !marker) return;
 		// pi creates the session file on the first reply, so a new session has a path but no file: reopen pi empty.
 		const file = ctx.sessionManager.getSessionFile();
-		fs.writeFileSync(marker, file && fs.existsSync(file) ? file : "", "utf8");
+		const args = relaunchArgs(process.argv.slice(2), file && fs.existsSync(file) ? file : undefined);
+		// Private because the arguments can include --api-key.
+		fs.writeFileSync(marker, args.map((arg) => `${arg}\0`).join(""), { mode: 0o600 });
 	});
 }
